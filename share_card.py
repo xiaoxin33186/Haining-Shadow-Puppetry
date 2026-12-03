@@ -9,6 +9,7 @@
 - 严格保证六项内容齐全：标题、副标题、要点、品牌署名、分享文案、话题标签
 """
 
+import io
 import json
 import re
 import random
@@ -48,6 +49,12 @@ try:
 except ImportError:
     HAS_QRCODE = False
 
+try:
+    from PIL import Image
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
 
 BASE_DIR = Path(__file__).resolve().parent
 FONT_PATH = str(BASE_DIR / "font.ttf")
@@ -58,7 +65,9 @@ BRAND = "海宁皮影戏 · 海宁小状元"
 # [分享] 云上传配置（demo：HTTP + IP + 端口）
 CARD_UPLOAD_URL = "http://121.40.76.121:8085/upload"
 CARD_UPLOAD_TOKEN = "haining-demo-token"
-CARD_UPLOAD_TIMEOUT = 5
+CARD_UPLOAD_TIMEOUT = 20
+# 上传前压成 JPEG（本地保存的 PNG 不受影响），体积约为原图 1/8
+CARD_UPLOAD_JPEG_QUALITY = 85
 
 # 成品卡片保留上限（超出按修改时间删除最旧的，避免无限堆积）
 MAX_KEEP_CARDS = 30
@@ -327,15 +336,33 @@ class ShareCardSystem:
         except Exception as e:  # noqa: BLE001
             print(f"[分享] 二维码合成失败: {e}")
 
+    @staticmethod
+    def _encode_for_upload(path: Path) -> tuple:
+        """上传前压成 JPEG：3.9MB PNG -> 约 400KB，避免 5s 超时并加快手机下载。"""
+        if HAS_PIL:
+            try:
+                with Image.open(path) as img:
+                    buf = io.BytesIO()
+                    img.convert("RGB").save(
+                        buf,
+                        format="JPEG",
+                        quality=CARD_UPLOAD_JPEG_QUALITY,
+                        optimize=True,
+                    )
+                return buf.getvalue(), Path(path).stem + ".jpg"
+            except Exception as e:  # noqa: BLE001
+                print(f"[分享] 图片压缩失败，改用原图上传: {e}")
+        return Path(path).read_bytes(), Path(path).name
+
     def _upload_file(self, path: Path) -> Optional[str]:
         if not HAS_HTTPX:
             print("[分享] 未安装 httpx，跳过上传")
             return None
         try:
-            data = Path(path).read_bytes()
+            data, name = self._encode_for_upload(path)
             resp = httpx.post(
                 CARD_UPLOAD_URL,
-                params={"name": Path(path).name},
+                params={"name": name},
                 headers={"X-Upload-Token": CARD_UPLOAD_TOKEN},
                 content=data,
                 timeout=CARD_UPLOAD_TIMEOUT,
