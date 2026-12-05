@@ -127,14 +127,14 @@ class GestureRecognizer:
     # 可识别的手势名称（四个单手手势）
     GESTURE_NAMES = ("fist", "pinch", "kick", "push")
 
-    def __init__(self, callback, camera_index=0, cooldown=2.0,
+    def __init__(self, callback, camera_index=None, cooldown=2.0,
                  pinch_ratio=0.30, wave_window=1.5,
                  confirm_hold=0.20, confirm_gap=0.30, confirm_min_hits=2,
                  show_preview=True, move_callback=None):
         self.callback = callback              # callback(hand, gesture_name)，在主流程线程调用
         # 连续手部位置回调：move_callback(hand, x, y)；手不在画面时 x/y 为 None
         self.move_callback = move_callback
-        self.camera_index = camera_index
+        self.camera_index = self._resolve_camera_index(camera_index)
         self.cooldown = cooldown              # 同一手势两次触发的最小间隔（秒）
         self.pinch_ratio = pinch_ratio        # 拇指-食指间距 / 手尺寸 < 该值视为捏合
         self.wave_window = wave_window        # 挥手方向变化的观察窗口（秒）
@@ -163,7 +163,8 @@ class GestureRecognizer:
         self._stop = False
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        print("[手势识别] 摄像头手势识别已启动（单手独立）："
+        print(f"[手势识别] 摄像头手势识别已启动（摄像头编号 {self.camera_index}，"
+              "可用环境变量 GESTURE_CAM_INDEX 指定；单手独立）："
               "握拳→出拳，捏合→向后走，手刀→向前走，剪刀手V→踢腿。")
         return True
 
@@ -276,20 +277,49 @@ class GestureRecognizer:
         if self.callback:
             self.callback(hand, gesture)
 
+    @staticmethod
+    def _resolve_camera_index(camera_index):
+        """确定摄像头编号：显式参数 > 环境变量 GESTURE_CAM_INDEX > 0。
+
+        笔记本内置摄像头与外接 USB 摄像头在系统里的枚举编号不同，
+        现场固定用外接摄像头时，设环境变量 GESTURE_CAM_INDEX=1 即可。
+        """
+        if camera_index is None:
+            raw = os.environ.get("GESTURE_CAM_INDEX", "").strip()
+            try:
+                camera_index = int(raw) if raw else 0
+            except ValueError:
+                camera_index = 0
+        return int(camera_index)
+
     def _open_camera(self):
-        """逐个后端试读，返回能出「非全黑」画面的 cap；都不行返回 None。
+        """打开摄像头；指定编号不可用时依次尝试其他编号，并沿用可用设备。"""
+        order = [self.camera_index] + [i for i in range(4) if i != self.camera_index]
+        for idx in order:
+            if self._stop:
+                return None
+            cap = self._open_camera_index(idx)
+            if cap is not None:
+                if idx != self.camera_index:
+                    print(f"[手势识别] 摄像头 {self.camera_index} 不可用，已自动切换到 {idx}")
+                    self.camera_index = idx
+                return cap
+        return None
+
+    def _open_camera_index(self, index):
+        """在指定编号上逐个后端试读，返回能出「非全黑」画面的 cap；都不行返回 None。
 
         不同机器上可用的后端不同（DSHOW/MSMF/默认），且有的后端能打开却只返回黑帧，
         因此这里不仅看 isOpened，还预热读若干帧判断是否黑屏。
-        后端优先 MSMF：实测同一摄像头 MSMF 约 18fps、DSHOW 只有 6fps，
-        帧率过低会让手势判定明显迟滞。
+        后端优先 DSHOW：实测外接 USB 摄像头（Logitech C925e）用 MSMF 打开要 17 秒、
+        DSHOW 只要 0.3 秒；DSHOW 约 15fps 已足够——消抖按时间计算，不依赖高帧率。
         """
-        backends = [("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW), ("ANY", cv2.CAP_ANY)]
+        backends = [("DSHOW", cv2.CAP_DSHOW), ("MSMF", cv2.CAP_MSMF), ("ANY", cv2.CAP_ANY)]
         for name, backend in backends:
             if self._stop:      # 已被要求停止：立刻放弃，不再占用摄像头
                 return None
             try:
-                cap = cv2.VideoCapture(self.camera_index, backend)
+                cap = cv2.VideoCapture(index, backend)
             except Exception:  # noqa: BLE001
                 continue
             if not cap.isOpened():
@@ -314,7 +344,7 @@ class GestureRecognizer:
                     ok_any = True
             warm_fps = 10 / max(time.monotonic() - t_warm, 1e-6)
             if good:
-                print(f"[手势识别] 摄像头后端 {name} 可用，画面正常（预热帧率≈{warm_fps:.1f}fps）。")
+                print(f"[手势识别] 摄像头 {index} 后端 {name} 可用，画面正常（预热帧率≈{warm_fps:.1f}fps）。")
                 print(f"[手势识别] 采集参数: "
                       f"{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
                       f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} @ "
