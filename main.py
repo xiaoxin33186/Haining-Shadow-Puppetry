@@ -1553,6 +1553,13 @@ def pygame_loop():
         nonlocal text_reply, output_visible, output_fade_timer
         global pending_question
         pending_question = False      # 回复已到达，结束"正在思考"状态
+        # 剧本台词内部格式为 "[说话人] 台词"：屏幕显示成"说话人：台词"，朗读只读台词
+        _spk = re.match(r"^\[([^\]]{1,20})\]\s*", reply)
+        if _spk:
+            speak_text = reply[_spk.end():]
+            reply = f"{_spk.group(1)}：{speak_text}"
+        else:
+            speak_text = reply
         reply = _clean_reply(reply)
         text_reply = reply or ""
         output_visible = bool(reply)
@@ -1561,7 +1568,8 @@ def pygame_loop():
             if _video_sound_on():
                 print("[TTS] 视频播放中，仅显示文字，跳过语音（避免与视频声音重叠）")
             else:
-                tts_engine.speak_async(reply)  # TTS 播报
+                tts_text = _clean_reply(speak_text) or reply
+                tts_engine.speak_async(tts_text)  # TTS 播报（不含说话人）
 
     def _submit_text(text):
         """提交问题：清空上一条回答，再后台处理（思考提示由 pending_question 驱动）。"""
